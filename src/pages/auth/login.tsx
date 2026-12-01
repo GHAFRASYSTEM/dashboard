@@ -1,12 +1,15 @@
-import { ArrowRight, ShieldCheck } from 'lucide-react'
-import { useLocation } from 'react-router-dom'
+import { ArrowRight, ShieldAlert, ShieldCheck } from 'lucide-react'
+import { Navigate, useLocation } from 'react-router-dom'
 import { Button } from '../../components/ui/button'
 import { useAuth } from '../../../context/auth-context'
 
 export default function LoginPage() {
-  const { signInWithGoogle } = useAuth()
+  const { signInWithGoogle, accessError, isAuthenticated, isReady } = useAuth()
   const location = useLocation()
-  const authError = location.state?.error as string | undefined
+  const authError = accessError ?? (location.state?.error as string | undefined)
+
+  // Already signed in as an approved admin: go straight to the dashboard
+  if (isReady && isAuthenticated) return <Navigate to="/" replace />
 
   return (
     <div className="relative min-h-screen overflow-hidden bg-background text-foreground">
@@ -35,9 +38,13 @@ export default function LoginPage() {
             </div>
 
             {authError && (
-              <p className="mt-4 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
-                {authError}
-              </p>
+              <div role="alert" className="mt-4 flex gap-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-3 text-sm text-destructive">
+                <ShieldAlert className="mt-0.5 size-4 shrink-0" />
+                <div>
+                  <p className="font-semibold">Access denied</p>
+                  <p className="mt-0.5">{authError}</p>
+                </div>
+              </div>
             )}
 
             <div className="mt-8">

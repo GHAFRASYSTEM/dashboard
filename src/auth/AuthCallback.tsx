@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { adminGoogleSignIn } from '../api/auth'
-import { useAuth } from '../../context/auth-context'
+import { NOT_ALLOWED, useAuth } from '../../context/auth-context'
 
 export default function AuthCallback() {
   const navigate = useNavigate()
@@ -24,18 +24,24 @@ export default function AuthCallback() {
 
       try {
         await adminGoogleSignIn(data.session.access_token)
-        await refreshUser()
-
-        navigate('/', { replace: true })
       } catch (err) {
-        console.error('Admin sign-in rejected:', err)
-
+        const status = (err as { status?: number })?.status
         await supabase.auth.signOut()
         navigate('/auth/login', {
           replace: true,
-          state: { error: 'Not authorised as admin' },
+          state: {
+            error: status === 403 || status === 401
+              ? NOT_ALLOWED
+              : 'Sign-in failed. Please try again in a moment.',
+          },
         })
+        return
       }
+
+      // refreshUser re-checks admin access and signs out if it is refused;
+      // the login page then shows the reason.
+      await refreshUser()
+      navigate('/', { replace: true })
     }
 
     handleCallback()

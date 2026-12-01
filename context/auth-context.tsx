@@ -15,10 +15,17 @@ type AuthContextValue = {
   session: Session | null
   isAuthenticated: boolean
   isReady: boolean
+  accessError: string | null
+  clearAccessError: () => void
   signInWithGoogle: () => Promise<void>
   signOut: () => Promise<void>
   refreshUser: () => Promise<void>
 }
+
+const API_URL = (import.meta.env.VITE_API_URL as string | undefined) ?? 'https://backend-016i.onrender.com'
+
+export const NOT_ALLOWED =
+  'You are not allowed to access the GHAFRA dashboard. Only approved admins can sign in. Contact a super admin if you need access.'
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined)
 
@@ -27,53 +34,63 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null)
   const [isReady, setIsReady] = useState(false)
 
-  // Sync a Supabase session into state — single source of truth
+  // Why the last sign-in attempt was refused, shown on the login page
+  const [accessError, setAccessError] = useState<string | null>(null)
+
+  // Only approved admins get in. /auth/admin/me checks the admin role and the
+  // allowlist on the server; anything else signs the session straight out.
   const syncSession = useCallback(async (s: Session | null) => {
     if (!s) {
       setSession(null)
       setUser(null)
       return
     }
-    setSession(s)
-    // Fetch the profile from your backend to get role etc.
     try {
-      const res = await fetch('https://backend-016i.onrender.com/auth/me', {
+      const res = await fetch(`${API_URL}/auth/admin/me`, {
         headers: { Authorization: `Bearer ${s.access_token}` },
       })
-      if (res.ok) {
-        const data = await res.json()
-        setUser(data.data ?? data) // adjust to your ok() shape
-      } else {
-        // Valid Supabase session but backend doesn't recognise us (yet)
-        console.error('/auth/me failed with status', res.status)
-        setUser(null)
+      const body = await res.json().catch(() => null)
+      const profile = body?.data ?? body
+      if (res.ok && profile?.role === 'admin') {
+        setSession(s)
+        setUser(profile)
+        setAccessError(null)
+        return
       }
+      setAccessError(
+        res.status === 401 || res.status === 403 || res.ok
+          ? NOT_ALLOWED
+          : 'We could not check your access right now. Please try again.',
+      )
     } catch {
-      // If /me fails, fall back to Supabase user metadata
-      setUser({
-        id: s.user.id,
-        email: s.user.email ?? '',
-        name: s.user.user_metadata?.full_name ?? '',
-        picture: s.user.user_metadata?.avatar_url,
-      })
+      setAccessError('We could not reach the GHAFRA server. Check your connection and try again.')
     }
+    setSession(null)
+    setUser(null)
+    await supabase.auth.signOut()
   }, [])
 
   useEffect(() => {
     // 1. Restore existing session on mount (handles page refresh)
+    // The OAuth callback page registers the admin first, then calls
+    // refreshUser itself; checking here would race it and sign them out.
+    const onCallback = () => window.location.pathname.startsWith('/auth/callback')
+
     supabase.auth.getSession().then(({ data }) => {
-      syncSession(data.session).finally(() => setIsReady(true))
+      const sync = onCallback() ? Promise.resolve() : syncSession(data.session)
+      sync.finally(() => setIsReady(true))
     })
 
     // 2. React to future auth events (sign in, sign out, token refresh)
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, s) => {
-      syncSession(s)
+      if (!onCallback()) syncSession(s)
     })
 
     return () => subscription.unsubscribe()
   }, [syncSession])
 
   const signInWithGoogle = useCallback(async () => {
+    setAccessError(null)
     await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
@@ -93,8 +110,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const value = useMemo<AuthContextValue>(
-    () => ({ user, session, isAuthenticated: Boolean(user), isReady, signInWithGoogle, signOut, refreshUser }),
-    [user, session, isReady, signInWithGoogle, signOut, refreshUser],
+    () => ({
+      user, session, isAuthenticated: user?.role === 'admin', isReady,
+      accessError, clearAccessError: () => setAccessError(null),
+      signInWithGoogle, signOut, refreshUser,
+    }),
+    [user, session, isReady, accessError, signInWithGoogle, signOut, refreshUser],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
